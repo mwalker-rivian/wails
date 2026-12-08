@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"text/template"
@@ -162,6 +163,16 @@ func (f *Frontend) Run(ctx context.Context) error {
 	f.ctx = ctx
 
 	f.chromium = edge.NewChromium()
+	// go-webview2's default handler prints the error itself with fmt.Printf
+	// (only the stack goes through log), and a GUI build has no console, so
+	// the one line that says what failed was lost. Route all of it through
+	// log, which the app can point at its log file. Chromium still exits
+	// after the callback returns.
+	f.chromium.SetErrorCallback(func(err error) {
+		if err != nil {
+			log.Printf("[WebView2 Error] %v\n%s", err, debug.Stack())
+		}
+	})
 
 	if f.frontendOptions.SingleInstanceLock != nil {
 		SetupSingleInstance(f.frontendOptions.SingleInstanceLock.UniqueId)
