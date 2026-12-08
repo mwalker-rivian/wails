@@ -9,6 +9,7 @@ The electron alternative for Go
 */
 /* jshint esversion: 6 */
 
+import {mount} from "svelte";
 import {log} from "./log";
 import Overlay from "./Overlay.svelte";
 import {hideOverlay, showOverlay} from "./store";
@@ -28,9 +29,12 @@ window.WailsInvoke = (message) => {
 };
 
 window.addEventListener('DOMContentLoaded', () => {
-    components.overlay = new Overlay({
+    // Svelte 5 components are functions, not classes: `new Overlay(...)`
+    // threw at load ("reading 'nodes'") since the Svelte 3 -> 5 bump. mount()
+    // also wants undefined, not null, when there is no spinner to anchor to.
+    components.overlay = mount(Overlay, {
         target: document.body,
-        anchor: document.querySelector('#wails-spinner'),
+        anchor: document.querySelector('#wails-spinner') ?? undefined,
     });
 });
 
