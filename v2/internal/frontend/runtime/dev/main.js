@@ -40,6 +40,10 @@ window.addEventListener('DOMContentLoaded', () => {
 
 let websocket = null;
 let connectTimer;
+// Declared before the first connect() below: a later `let` was reset to
+// false while that first attempt awaited /wails/ipcauth, so a slow first
+// fetch let the 500 ms retry open a second socket.
+let connecting = false;
 
 window.onbeforeunload = function () {
     if (websocket) {
@@ -81,8 +85,6 @@ function handleDisconnect() {
     showOverlay();
     connect();
 }
-
-let connecting = false;
 
 async function _connect() {
     if (websocket == null && !connecting) {
