@@ -888,7 +888,11 @@ func (f *Frontend) Callback(message string) {
 	if err != nil {
 		panic(err)
 	}
-	script := `window.wails.Callback(` + string(escaped) + `);`
+	// Each callback is isolated: drainCallbacks runs a batch as one script,
+	// and window.wails.Callback throws for an unknown callback ID (e.g. a
+	// response to a call made before a reload), which would otherwise skip
+	// every later response in the batch and leave those calls pending.
+	script := `try{window.wails.Callback(` + string(escaped) + `);}catch(e){console.error("wails: callback failed", e);}`
 
 	f.callbackMu.Lock()
 	f.pendingCallbacks = append(f.pendingCallbacks, script)
