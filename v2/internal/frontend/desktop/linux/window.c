@@ -579,13 +579,16 @@ GtkWidget *SetupWebview(void *contentManager, GtkWindow *window, int hideWindowO
     WebKitSettings *settings = webkit_web_view_get_settings(WEBKIT_WEB_VIEW(webview));
     webkit_settings_set_user_agent_with_application_details(settings, "wails.io", "");
 
+    // Values follow linux.WebviewGpuPolicy (pkg/options/linux): OnDemand = 0,
+    // Always = 1, Never = 2. Upstream reordered those constants but not this
+    // switch, so the named options selected each other's policy.
     switch (gpuPolicy)
     {
     case 0:
-        webkit_settings_set_hardware_acceleration_policy(settings, WEBKIT_HARDWARE_ACCELERATION_POLICY_ALWAYS);
+        webkit_settings_set_hardware_acceleration_policy(settings, WEBKIT_HARDWARE_ACCELERATION_POLICY_ON_DEMAND);
         break;
     case 1:
-        webkit_settings_set_hardware_acceleration_policy(settings, WEBKIT_HARDWARE_ACCELERATION_POLICY_ON_DEMAND);
+        webkit_settings_set_hardware_acceleration_policy(settings, WEBKIT_HARDWARE_ACCELERATION_POLICY_ALWAYS);
         break;
     case 2:
         webkit_settings_set_hardware_acceleration_policy(settings, WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER);
