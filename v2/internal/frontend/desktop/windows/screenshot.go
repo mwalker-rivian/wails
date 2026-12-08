@@ -4,8 +4,9 @@ package windows
 
 import (
 	"fmt"
-	"runtime"
+	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -21,11 +22,21 @@ type screenshotResult struct {
 	err  error
 }
 
-func (f *Frontend) TakeScreenshot() ([]byte, error) {
-	ch := make(chan screenshotResult, 1)
-	var handler *capturePreviewHandler
+// inflightCaptures keeps each capture handler reachable from Go until
+// WebView2 has called it back: only COM holds it otherwise, and TakeScreenshot
+// may have stopped waiting (timeout) or never started (Invoke failed, the
+// closure ran later).
+var inflightCaptures sync.Map // *capturePreviewHandler -> struct{}
 
-	f.mainWindow.Invoke(func() {
+// screenshotTimeout bounds TakeScreenshot's wait for the UI thread and the
+// capture, so a lost post or a callback that never comes can't block the
+// caller forever.
+const screenshotTimeout = 30 * time.Second
+
+func (f *Frontend) TakeScreenshot() ([]byte, error) {
+	ch := make(chan screenshotResult, 1) // buffered: a late result never blocks
+
+	posted := f.mainWindow.Invoke(func() {
 		controller := f.chromium.GetController()
 		if controller == nil {
 			ch <- screenshotResult{err: fmt.Errorf("screenshot: webview controller not available")}
@@ -44,7 +55,9 @@ func (f *Frontend) TakeScreenshot() ([]byte, error) {
 			return
 		}
 
+		var handler *capturePreviewHandler
 		handler = newCaptureHandler(func(errCode uintptr) {
+			defer inflightCaptures.Delete(handler)
 			defer releaseStream(stream)
 
 			if windows.Handle(errCode) != windows.S_OK {
@@ -60,17 +73,28 @@ func (f *Frontend) TakeScreenshot() ([]byte, error) {
 			}
 			ch <- screenshotResult{data: data}
 		})
+		inflightCaptures.Store(handler, struct{}{})
 
 		hr := callCapturePreview(unsafe.Pointer(wv), 0, stream, handler)
 		if windows.Handle(hr) != windows.S_OK {
+			inflightCaptures.Delete(handler)
 			releaseStream(stream)
 			ch <- screenshotResult{err: fmt.Errorf("screenshot: CapturePreview call failed: %08x", hr)}
 		}
 	})
+	if !posted {
+		// The closure is queued but its wake-up post failed: it may still run
+		// with a later Invoke. Its result then lands in the buffered channel
+		// unread, and the handler is kept alive by inflightCaptures.
+		return nil, fmt.Errorf("screenshot: could not reach the UI thread")
+	}
 
-	result := <-ch
-	runtime.KeepAlive(handler)
-	return result.data, result.err
+	select {
+	case result := <-ch:
+		return result.data, result.err
+	case <-time.After(screenshotTimeout):
+		return nil, fmt.Errorf("screenshot: timed out after %v", screenshotTimeout)
+	}
 }
 
 // IStream vtable offsets
