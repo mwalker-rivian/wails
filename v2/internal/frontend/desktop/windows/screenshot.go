@@ -237,6 +237,9 @@ func newCaptureHandler(callback func(errorCode uintptr)) *capturePreviewHandler 
 }
 
 func captureHandlerQueryInterface(this uintptr, refiid uintptr, object *uintptr) uintptr {
+	// A successful QueryInterface hands out a reference: count it, or the
+	// caller's matching Release would take one this handler never added.
+	captureHandlerAddRef(this)
 	*object = this
 	return uintptr(windows.S_OK)
 }
