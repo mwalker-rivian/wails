@@ -5,6 +5,7 @@ package windows
 import (
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -22,11 +23,22 @@ type screenshotResult struct {
 	err  error
 }
 
-// inflightCaptures keeps each capture handler reachable from Go until
-// WebView2 has called it back: only COM holds it otherwise, and TakeScreenshot
-// may have stopped waiting (timeout) or never started (Invoke failed, the
-// closure ran later).
+// inflightCaptures keeps each capture handler reachable from Go while any
+// reference to it is outstanding (its COM reference count, see AddRef and
+// Release): only native code holds it otherwise, and TakeScreenshot may have
+// stopped waiting (timeout) or never started (Invoke failed, the closure ran
+// later). The last Release removes it.
 var inflightCaptures sync.Map // *capturePreviewHandler -> struct{}
+
+// releaseCapture drops one reference to h; the last one lets it be collected.
+func releaseCapture(h *capturePreviewHandler) uint32 {
+	n := atomic.AddInt32(&h.ref, -1)
+	if n <= 0 {
+		inflightCaptures.Delete(h)
+		return 0
+	}
+	return uint32(n)
+}
 
 // screenshotTimeout bounds TakeScreenshot's wait for the UI thread and the
 // capture, so a lost post or a callback that never comes can't block the
@@ -57,7 +69,9 @@ func (f *Frontend) TakeScreenshot() ([]byte, error) {
 
 		var handler *capturePreviewHandler
 		handler = newCaptureHandler(func(errCode uintptr) {
-			defer inflightCaptures.Delete(handler)
+			// Our own reference (newCaptureHandler's) ends with the callback;
+			// WebView2 drops its own through Release.
+			defer releaseCapture(handler)
 			defer releaseStream(stream)
 
 			if windows.Handle(errCode) != windows.S_OK {
@@ -77,7 +91,7 @@ func (f *Frontend) TakeScreenshot() ([]byte, error) {
 
 		hr := callCapturePreview(unsafe.Pointer(wv), 0, stream, handler)
 		if windows.Handle(hr) != windows.S_OK {
-			inflightCaptures.Delete(handler)
+			releaseCapture(handler) // no callback will come
 			releaseStream(stream)
 			ch <- screenshotResult{err: fmt.Errorf("screenshot: CapturePreview call failed: %08x", hr)}
 		}
@@ -228,11 +242,12 @@ func captureHandlerQueryInterface(this uintptr, refiid uintptr, object *uintptr)
 }
 
 func captureHandlerAddRef(this uintptr) uintptr {
-	return 1
+	handler := (*capturePreviewHandler)(unsafe.Pointer(this))
+	return uintptr(atomic.AddInt32(&handler.ref, 1))
 }
 
 func captureHandlerRelease(this uintptr) uintptr {
-	return 0
+	return uintptr(releaseCapture((*capturePreviewHandler)(unsafe.Pointer(this))))
 }
 
 func captureHandlerInvoke(this uintptr, errorCode uintptr) uintptr {
