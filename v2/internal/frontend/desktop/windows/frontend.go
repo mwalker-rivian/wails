@@ -6,6 +6,7 @@ package windows
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -1055,7 +1056,50 @@ func (f *Frontend) ShowWindow() {
 }
 
 func (f *Frontend) onFocus(arg *winc.Event) {
-	f.chromium.Focus()
+	// Runs when the main window receives WM_SETFOCUS, for example after a
+	// native modal such as the window.print() Save dialog closes, or after
+	// ShowWindow restores the window and calls SetFocus.
+	//
+	// Don't call f.chromium.Focus(). go-webview2 (v1.0.22/23) sends a failed
+	// MoveFocus to errorCallback, which calls os.Exit(1), and MoveFocus does
+	// fail on these paths. Upstream fixed this in 960065c81
+	// (wailsapp/wails#5568), but only in the webview2 copy that v3 uses. v2
+	// still imports go-webview2.
+	//
+	// That upstream fix also skips Focus until IsReady(), because
+	// WM_SETFOCUS can arrive while the controller is still being set up.
+	// go-webview2 has no IsReady(), and this handler doesn't need one: it is
+	// bound (OnSetFocus in setupChromium) only after chromium.Embed returns,
+	// and Embed pumps messages until controller setup has finished. Keep that
+	// order.
+	// Binding earlier would let this run against a half-built controller.
+	// The nil check below is defensive only.
+	controller := f.chromium.GetController()
+	if controller == nil {
+		return
+	}
+	focusWebview(controller)
+}
+
+// webviewFocuser is the part of *edge.ICoreWebView2Controller that
+// focusWebview needs, so tests can substitute a fake.
+type webviewFocuser interface {
+	MoveFocus(reason edge.COREWEBVIEW2_MOVE_FOCUS_REASON) error
+}
+
+// focusWebview moves keyboard focus into the webview. A failure is logged and
+// ignored. Keyboard focus may then stay outside the webview, but the app keeps
+// running and the user keeps their work. Logging goes through the standard
+// log package because that is what the host app sends to its log file.
+func focusWebview(controller webviewFocuser) {
+	if err := controller.MoveFocus(edge.COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC); err != nil {
+		var errno w.Errno
+		if errors.As(err, &errno) {
+			log.Printf("[WebView2] Focus failed: %v (HRESULT 0x%08X)", err, uint32(errno))
+			return
+		}
+		log.Printf("[WebView2] Focus failed: %v", err)
+	}
 }
 
 func (f *Frontend) startSecondInstanceProcessor() {
